@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <EntityContainers>
+    <EntityContainer>
+      <Id>
+        <TypeId>EntityContainer</TypeId>
+        <SubtypeId>BallJointLarge</SubtypeId>
+      </Id>
+      <DefaultComponents>
+        <Component Type="BallJointBaseLogic"/>
+      </DefaultComponents>
+    </EntityContainer>
+    <EntityContainer>
+      <Id>
+        <TypeId>EntityContainer</TypeId>
+        <SubtypeId>BallJointHeadLarge</SubtypeId>
+      </Id>
+      <DefaultComponents>
+        <Component Type="BallJointTopLogic"/>
+      </DefaultComponents>
+    </EntityContainer>
+  </EntityContainers>
+</Definitions>

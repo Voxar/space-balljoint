@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <EntityComponents>
+    <EntityComponent xsi:type="MyObjectBuilder_ModStorageComponentDefinition">
+      <Id>
+        <TypeId>ModStorageComponent</TypeId>
+        <SubtypeId>BallJointBase</SubtypeId>
+      </Id>
+      <RegisteredStorageGuids>
+        <guid>bf23b6d1-a42d-49e9-aff8-7382cee18a97</guid>
+      </RegisteredStorageGuids>
+    </EntityComponent>
+    <EntityComponent xsi:type="MyObjectBuilder_ModStorageComponentDefinition">
+      <Id>
+        <TypeId>ModStorageComponent</TypeId>
+        <SubtypeId>BallJointTop</SubtypeId>
+      </Id>
+      <RegisteredStorageGuids>
+        <guid>984a4672-8562-490d-b3a2-79deec02f100</guid>
+      </RegisteredStorageGuids>
+    </EntityComponent>
+  </EntityComponents>
+</Definitions>

@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <CubeBlocks>
+
+    <!-- Base / socket -->
+    <Definition xsi:type="MyObjectBuilder_TerminalBlockDefinition">
+      <Id>
+        <TypeId>TerminalBlock</TypeId>
+        <SubtypeId>BallJointLarge</SubtypeId>
+      </Id>
+      <DisplayName>Ball Joint</DisplayName>
+      <Icon>Textures\GUI\Icons\Cubes\Hinge.dds</Icon>
+      <Description>Cone-limited ball joint socket. Holds the ball top part. Configure cone half-angle, twist limit, and friction in the terminal.</Description>
+      <CubeSize>Large</CubeSize>
+      <BlockTopology>TriangleMesh</BlockTopology>
+      <Size x="1" y="1" z="1"/>
+      <ModelOffset x="0" y="0" z="0"/>
+      <Model>Models\Cubes\Large\LargeAdvancedStator.mwm</Model>
+      <Components>
+        <Component Subtype="SteelPlate" Count="15"/>
+        <Component Subtype="Construction" Count="10"/>
+        <Component Subtype="LargeTube" Count="4"/>
+        <Component Subtype="Motor" Count="4"/>
+        <Component Subtype="Computer" Count="2"/>
+        <Component Subtype="SteelPlate" Count="5"/>
+      </Components>
+      <CriticalComponent Subtype="Motor" Index="0"/>
+      <MountPoints>
+        <MountPoint Side="Bottom" StartX="0.0" StartY="0.0" EndX="1.0" EndY="1.0"/>
+      </MountPoints>
+      <BuildProgressModels>
+        <Model BuildPercentUpperBound="0.33" File="Models\Cubes\Large\LargeAdvancedStatorConstruction_1.mwm"/>
+        <Model BuildPercentUpperBound="0.66" File="Models\Cubes\Large\LargeAdvancedStatorConstruction_2.mwm"/>
+        <Model BuildPercentUpperBound="1.00" File="Models\Cubes\Large\LargeAdvancedStatorConstruction_3.mwm"/>
+      </BuildProgressModels>
+      <BlockPairName>BallJoint</BlockPairName>
+      <EdgeType>Light</EdgeType>
+      <BuildTimeSeconds>16</BuildTimeSeconds>
+      <DamageEffectName>Damage_Electrical_Damaged</DamageEffectName>
+      <DamagedSound>ParticleElectrical</DamagedSound>
+      <PrimarySound>BlockRotorLarge</PrimarySound>
+      <ActionSound>BlockRotor</ActionSound>
+      <DestroyEffect>BlockDestroyedExplosion_Large</DestroyEffect>
+      <DestroySound>WepSmallWarheadExpl</DestroySound>
+      <PCU>100</PCU>
+      <IsAirTight>false</IsAirTight>
+    </Definition>
+
+    <!-- Top / ball -->
+    <Definition xsi:type="MyObjectBuilder_TerminalBlockDefinition">
+      <Id>
+        <TypeId>TerminalBlock</TypeId>
+        <SubtypeId>BallJointHeadLarge</SubtypeId>
+      </Id>
+      <DisplayName>Ball Joint Head</DisplayName>
+      <Public>false</Public>
+      <GuiVisible>false</GuiVisible>
+      <Icon>Textures\GUI\Icons\Cubes\HingeHead.dds</Icon>
+      <Description>Top part of a ball joint. Spawned automatically by the socket; do not place directly.</Description>
+      <CubeSize>Large</CubeSize>
+      <BlockTopology>TriangleMesh</BlockTopology>
+      <Size x="1" y="1" z="1"/>
+      <Model>Models\Cubes\Large\LargeHingeHead.mwm</Model>
+      <Components>
+        <Component Subtype="SteelPlate" Count="10"/>
+        <Component Subtype="Construction" Count="6"/>
+        <Component Subtype="LargeTube" Count="2"/>
+        <Component Subtype="Motor" Count="2"/>
+        <Component Subtype="SteelPlate" Count="4"/>
+      </Components>
+      <CriticalComponent Subtype="Motor" Index="0"/>
+      <MountPoints>
+        <MountPoint Side="Bottom" StartX="0.0" StartY="0.0" EndX="1.0" EndY="1.0"/>
+      </MountPoints>
+      <BlockPairName>BallJointHead</BlockPairName>
+      <EdgeType>Light</EdgeType>
+      <BuildTimeSeconds>10</BuildTimeSeconds>
+      <PCU>0</PCU>
+      <IsAirTight>false</IsAirTight>
+    </Definition>
+
+  </CubeBlocks>
+</Definitions>
