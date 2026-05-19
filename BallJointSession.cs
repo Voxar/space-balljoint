@@ -31,10 +31,24 @@ namespace Balljoint
         }
 
         private int _tickCounter;
+        private bool _didReconnectPass;
 
         public override void UpdateAfterSimulation()
         {
             if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
+
+            if (!_didReconnectPass)
+            {
+                _didReconnectPass = true;
+                foreach (var b in BallJointBaseLogic.All)
+                {
+                    if (b.State.TopEntityId == 0L) continue;
+                    if (b.IsAttached) continue;
+                    var top = BallJointTopLogic.Find(b.State.TopEntityId);
+                    if (top != null) b.Attach(top);
+                }
+            }
+
             _tickCounter++;
             if (_tickCounter < 60) return;     // 60 ticks ≈ 1 second
             _tickCounter = 0;
