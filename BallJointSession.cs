@@ -51,9 +51,30 @@ namespace Balljoint
             coneSlider.Tooltip = MyStringId.GetOrCompute("Maximum swing angle from rest, in degrees. 0 = fully locked off-axis, 89 = nearly hemispherical.");
             coneSlider.SetLimits(0f, 89f);
             coneSlider.Visible = visibleOnOurBase;
-            coneSlider.Getter = b => 45f;   // wired to real state in Task 12
-            coneSlider.Setter = (b, v) => { /* wired in Task 12 */ };
-            coneSlider.Writer = (b, sb) => sb.AppendFormat("{0:F0}°", 45);
+            // --- Cone slider ---
+            coneSlider.Getter = b =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                if (lg == null) return 45f;
+                return (float)(lg.State.ConeRad * 180.0 / System.Math.PI);
+            };
+            coneSlider.Setter = (b, deg) =>
+            {
+                var rad = (float)(deg * System.Math.PI / 180.0);
+                if (MyAPIGateway.Multiplayer == null || MyAPIGateway.Multiplayer.IsServer)
+                {
+                    BallJointBaseLogic.Find(b.EntityId)?.SetCone(rad);
+                }
+                else
+                {
+                    BallJointNetwork.SendToServer(BallJointMsg.Op.SetCone, b.EntityId, rad);
+                }
+            };
+            coneSlider.Writer = (b, sb) =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                sb.AppendFormat("{0:F0}°", lg == null ? 45.0 : lg.State.ConeRad * 180.0 / System.Math.PI);
+            };
             MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(coneSlider);
             s_controls.Add(coneSlider);
 
@@ -62,9 +83,26 @@ namespace Balljoint
             twistSlider.Tooltip = MyStringId.GetOrCompute("Maximum rotation around the joint's own axis (degrees). 0 = locked twist.");
             twistSlider.SetLimits(0f, 180f);
             twistSlider.Visible = visibleOnOurBase;
-            twistSlider.Getter = b => 45f;
-            twistSlider.Setter = (b, v) => { };
-            twistSlider.Writer = (b, sb) => sb.AppendFormat("{0:F0}°", 45);
+            // --- Twist slider ---
+            twistSlider.Getter = b =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                if (lg == null) return 45f;
+                return (float)(lg.State.TwistRad * 180.0 / System.Math.PI);
+            };
+            twistSlider.Setter = (b, deg) =>
+            {
+                var rad = (float)(deg * System.Math.PI / 180.0);
+                if (MyAPIGateway.Multiplayer == null || MyAPIGateway.Multiplayer.IsServer)
+                    BallJointBaseLogic.Find(b.EntityId)?.SetTwist(rad);
+                else
+                    BallJointNetwork.SendToServer(BallJointMsg.Op.SetTwist, b.EntityId, rad);
+            };
+            twistSlider.Writer = (b, sb) =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                sb.AppendFormat("{0:F0}°", lg == null ? 45.0 : lg.State.TwistRad * 180.0 / System.Math.PI);
+            };
             MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(twistSlider);
             s_controls.Add(twistSlider);
 
@@ -73,9 +111,24 @@ namespace Balljoint
             frictionSlider.Tooltip = MyStringId.GetOrCompute("Resistive torque applied to motion (N·m). Higher = stiffer joint.");
             frictionSlider.SetLimits(0f, 50000f);
             frictionSlider.Visible = visibleOnOurBase;
-            frictionSlider.Getter = b => 1000f;
-            frictionSlider.Setter = (b, v) => { };
-            frictionSlider.Writer = (b, sb) => sb.AppendFormat("{0:F0} N·m", 1000);
+            // --- Friction slider ---
+            frictionSlider.Getter = b =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                return lg == null ? 1000f : lg.State.Friction;
+            };
+            frictionSlider.Setter = (b, v) =>
+            {
+                if (MyAPIGateway.Multiplayer == null || MyAPIGateway.Multiplayer.IsServer)
+                    BallJointBaseLogic.Find(b.EntityId)?.SetFriction(v);
+                else
+                    BallJointNetwork.SendToServer(BallJointMsg.Op.SetFriction, b.EntityId, v);
+            };
+            frictionSlider.Writer = (b, sb) =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                sb.AppendFormat("{0:F0} N·m", lg == null ? 1000f : lg.State.Friction);
+            };
             MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(frictionSlider);
             s_controls.Add(frictionSlider);
 
