@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>BalljointPlugin</RootNamespace>
+    <AssemblyName>BalljointPlugin</AssemblyName>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <LangVersion>latest</LangVersion>
+    <Configurations>Release;Debug</Configurations>
+    <Platforms>x64</Platforms>
+
+    <!-- Override via msbuild /p:Bin64=... if SE is installed elsewhere. -->
+    <Bin64 Condition="'$(Bin64)' == ''">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers\Bin64</Bin64>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="HavokWrapper">                  <HintPath>$(Bin64)\HavokWrapper.dll</HintPath>                  <Private>False</Private></Reference>
+    <Reference Include="ProtoBuf.Net">                   <HintPath>$(Bin64)\ProtoBuf.Net.dll</HintPath>                   <Private>False</Private></Reference>
+    <Reference Include="ProtoBuf.Net.Core">              <HintPath>$(Bin64)\ProtoBuf.Net.Core.dll</HintPath>              <Private>False</Private></Reference>
+    <Reference Include="Sandbox.Common">                <HintPath>$(Bin64)\Sandbox.Common.dll</HintPath>                <Private>False</Private></Reference>
+    <Reference Include="Sandbox.Game">                  <HintPath>$(Bin64)\Sandbox.Game.dll</HintPath>                  <Private>False</Private></Reference>
+    <Reference Include="SpaceEngineers.Game">           <HintPath>$(Bin64)\SpaceEngineers.Game.dll</HintPath>           <Private>False</Private></Reference>
+    <Reference Include="SpaceEngineers.ObjectBuilders"> <HintPath>$(Bin64)\SpaceEngineers.ObjectBuilders.dll</HintPath> <Private>False</Private></Reference>
+    <Reference Include="VRage">                         <HintPath>$(Bin64)\VRage.dll</HintPath>                         <Private>False</Private></Reference>
+    <Reference Include="VRage.Game">                    <HintPath>$(Bin64)\VRage.Game.dll</HintPath>                    <Private>False</Private></Reference>
+    <Reference Include="VRage.Library">                 <HintPath>$(Bin64)\VRage.Library.dll</HintPath>                 <Private>False</Private></Reference>
+    <Reference Include="VRage.Math">                    <HintPath>$(Bin64)\VRage.Math.dll</HintPath>                    <Private>False</Private></Reference>
+  </ItemGroup>
+
+</Project>

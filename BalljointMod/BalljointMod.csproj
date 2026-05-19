@@ -22,18 +22,6 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <!-- HavokWrapper.dll is NOT in Mal.Mdk2.References. Added explicitly so
-         BallJointConstraint.cs can use HkBallAndSocketConstraintData, HkConstraint, etc.
-         Path is hardcoded: Mal.Mdk2.References sets $(SpaceEngineersBinPath) in a
-         BeforeTargets="PrepareForBuild" target, which runs too late for <HintPath>
-         evaluation. See Task 2 spike findings: HkRagdollConstraintData has no public
-         ctor; we use HkBallAndSocketConstraintData (3-DOF, public) instead. -->
-    <Reference Include="HavokWrapper">
-      <HintPath>C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers\Bin64\HavokWrapper.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-  </ItemGroup>
-  <ItemGroup>
     <AdditionalFiles Include="Content\*\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </AdditionalFiles>

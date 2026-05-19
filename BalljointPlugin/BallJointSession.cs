@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using Sandbox.Game.World;
 using Sandbox.ModAPI;
 using Sandbox.ModAPI.Interfaces.Terminal;
 using VRage.Game.Components;
@@ -20,8 +22,44 @@ namespace Balljoint
         public override void LoadData()
         {
             Instance = this;
+            RegisterEntityComponentsFromPlugin();
             RegisterControlsOnce();
             if (MyAPIGateway.Multiplayer != null) BallJointNetwork.Register();
+        }
+
+        // [MyEntityComponentDescriptor] types are normally discovered by
+        // MyScriptManager when it compiles mod scripts. Plugin-loaded
+        // assemblies are NOT scanned. We mimic the registration manually so
+        // SE's entity-init path can find BallJointBaseLogic and
+        // BallJointTopLogic for our SBC blocks.
+        private static void RegisterEntityComponentsFromPlugin()
+        {
+            var scriptManager = MyScriptManager.Static;
+            if (scriptManager == null)
+            {
+                MyLog.Default.WriteLine("[Balljoint] MyScriptManager unavailable; entity components will not register.");
+                return;
+            }
+            var asm = typeof(BallJointSession).Assembly;
+            foreach (var type in asm.GetTypes())
+            {
+                var attrs = type.GetCustomAttributes(typeof(MyEntityComponentDescriptor), false);
+                if (attrs == null || attrs.Length == 0) continue;
+                var desc = (MyEntityComponentDescriptor)attrs[0];
+                if (desc.EntityBuilderSubTypeNames == null) continue;
+                foreach (var sub in desc.EntityBuilderSubTypeNames)
+                {
+                    var key = new Tuple<Type, string>(desc.EntityBuilderType, sub);
+                    HashSet<Type> set;
+                    if (!scriptManager.SubEntityScripts.TryGetValue(key, out set))
+                    {
+                        set = new HashSet<Type>();
+                        scriptManager.SubEntityScripts.Add(key, set);
+                    }
+                    set.Add(type);
+                }
+            }
+            MyLog.Default.WriteLine("[Balljoint] Registered entity components from plugin assembly.");
         }
 
         protected override void UnloadData()
