@@ -1,0 +1,6 @@
+bin/
+obj/
+MDK/
+*.user
+*.suo
+.vs/
