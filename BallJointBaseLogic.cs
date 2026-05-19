@@ -178,6 +178,9 @@ namespace Balljoint
                 if (top == null) return;
                 top.SetBaseId(Entity.EntityId);
                 Attach(top);
+                // Attach can fail (Havok rejection, missing physics, …). Don't
+                // spin retrying every frame — back off to the 1Hz reattach poll.
+                if (!IsAttached) { NeedsUpdate &= ~MyEntityUpdateEnum.EACH_FRAME; }
             }
 
             // Refresh custom info ~1Hz (cheap; only the terminal viewer redraws).
@@ -209,6 +212,12 @@ namespace Balljoint
 
             var candidates = MyAPIGateway.Entities.GetEntitiesInAABB(ref aabb);
 
+            // Per-block proximity test — grid AABB intersection alone could
+            // grab a head from a passing ship if the ship's bbox crosses our
+            // socket. Require the head block's world position to be within
+            // 0.75 m of our socket.
+            const double MAX_HEAD_DISTANCE_SQ = 0.75 * 0.75;
+
             BallJointTopLogic best = null;
             foreach (var ent in candidates)
             {
@@ -220,6 +229,7 @@ namespace Balljoint
                 {
                     var fb = sb.FatBlock as IMyCubeBlock;
                     if (fb == null) continue;
+                    if (Vector3D.DistanceSquared(fb.WorldMatrix.Translation, socket) > MAX_HEAD_DISTANCE_SQ) continue;
                     var top = fb.GameLogic?.GetAs<BallJointTopLogic>();
                     if (top == null) continue;
                     // Prefer the top whose remembered base id matches ours.
