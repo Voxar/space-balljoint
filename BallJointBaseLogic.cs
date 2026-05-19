@@ -164,6 +164,16 @@ namespace Balljoint
             Attach(top);
         }
 
+        public void AttemptManualAttach()
+        {
+            // Reattach-when-touched logic lives in Task 14; this hook fires the
+            // same scan immediately. For now: no-op if no top entity id remembered.
+            if (IsAttached) return;
+            if (State.TopEntityId == 0L) return;
+            var top = BallJointTopLogic.Find(State.TopEntityId);
+            if (top != null) Attach(top);
+        }
+
         internal void Attach(BallJointTopLogic top)
         {
             if (IsAttached) return;

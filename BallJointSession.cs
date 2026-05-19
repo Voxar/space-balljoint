@@ -21,11 +21,13 @@ namespace Balljoint
         {
             Instance = this;
             RegisterControlsOnce();
+            if (MyAPIGateway.Multiplayer != null) BallJointNetwork.Register();
         }
 
         protected override void UnloadData()
         {
             Instance = null;
+            BallJointNetwork.Unregister();
         }
 
         public override void UpdateAfterSimulation()
