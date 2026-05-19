@@ -136,8 +136,19 @@ namespace Balljoint
             attachBtn.Title = MyStringId.GetOrCompute("Attach");
             attachBtn.Tooltip = MyStringId.GetOrCompute("Attach a free ball top part if one is within range and within cone limits.");
             attachBtn.Visible = visibleOnOurBase;
-            attachBtn.Enabled = b => true;     // refined in Task 13
-            attachBtn.Action = b => { };       // wired in Task 13
+            // --- Attach button ---
+            attachBtn.Enabled = b =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                return lg != null && !lg.IsAttached;
+            };
+            attachBtn.Action = b =>
+            {
+                if (MyAPIGateway.Multiplayer == null || MyAPIGateway.Multiplayer.IsServer)
+                    BallJointBaseLogic.Find(b.EntityId)?.AttemptManualAttach();
+                else
+                    BallJointNetwork.SendToServer(BallJointMsg.Op.Attach, b.EntityId, 0f);
+            };
             MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(attachBtn);
             s_controls.Add(attachBtn);
 
@@ -145,8 +156,19 @@ namespace Balljoint
             detachBtn.Title = MyStringId.GetOrCompute("Detach");
             detachBtn.Tooltip = MyStringId.GetOrCompute("Release the attached ball. It becomes a free-floating subgrid.");
             detachBtn.Visible = visibleOnOurBase;
-            detachBtn.Enabled = b => true;     // refined in Task 13
-            detachBtn.Action = b => { };       // wired in Task 13
+            // --- Detach button ---
+            detachBtn.Enabled = b =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                return lg != null && lg.IsAttached;
+            };
+            detachBtn.Action = b =>
+            {
+                if (MyAPIGateway.Multiplayer == null || MyAPIGateway.Multiplayer.IsServer)
+                    BallJointBaseLogic.Find(b.EntityId)?.Detach();
+                else
+                    BallJointNetwork.SendToServer(BallJointMsg.Op.Detach, b.EntityId, 0f);
+            };
             MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(detachBtn);
             s_controls.Add(detachBtn);
         }
