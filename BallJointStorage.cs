@@ -11,7 +11,7 @@ namespace Balljoint
     // Storage guids must match Content/Data/EntityComponents.sbc — if they
     // diverge, save data never persists (the engine silently strips
     // unregistered guids on save).
-    internal static class BallJointStorage
+    public static class BallJointStorage
     {
         public static readonly Guid BaseGuid = new Guid("bf23b6d1-a42d-49e9-aff8-7382cee18a97");
         public static readonly Guid TopGuid  = new Guid("984a4672-8562-490d-b3a2-79deec02f100");
