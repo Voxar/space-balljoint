@@ -42,6 +42,10 @@ namespace Balljoint
             State = BallJointStorage.LoadBase(Entity);
             s_byEntityId[Entity.EntityId] = this;
 
+            // Subscribe to terminal-info refresh on all peers, not just the server.
+            var fb = Entity as Sandbox.ModAPI.IMyTerminalBlock;
+            if (fb != null) fb.AppendingCustomInfo += AppendCustomInfo;
+
             // Server is sole authority for spawn + attachment.
             if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
 
@@ -59,6 +63,8 @@ namespace Balljoint
 
         public override void Close()
         {
+            var fb = Entity as Sandbox.ModAPI.IMyTerminalBlock;
+            if (fb != null) fb.AppendingCustomInfo -= AppendCustomInfo;
             _constraint?.Dispose(Entity as IMyCubeBlock);
             _constraint = null;
             s_byEntityId.Remove(Entity.EntityId);
@@ -153,15 +159,23 @@ namespace Balljoint
 
         public override void UpdateBeforeSimulation()
         {
-            if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
-            if (IsAttached) { NeedsUpdate &= ~MyEntityUpdateEnum.EACH_FRAME; return; }
-            if (State.TopEntityId == 0L) { NeedsUpdate &= ~MyEntityUpdateEnum.EACH_FRAME; return; }
+            if (IsAttached)
+            {
+                // Stay subscribed for custom-info refresh and Task 18 limiter.
+            }
+            else
+            {
+                if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
+                if (State.TopEntityId == 0L) { NeedsUpdate &= ~MyEntityUpdateEnum.EACH_FRAME; return; }
+                var top = BallJointTopLogic.Find(State.TopEntityId);
+                if (top == null) return;
+                top.SetBaseId(Entity.EntityId);
+                Attach(top);
+            }
 
-            var top = BallJointTopLogic.Find(State.TopEntityId);
-            if (top == null) return;     // top not registered yet — try again next frame
-
-            top.SetBaseId(Entity.EntityId);
-            Attach(top);
+            // Refresh custom info ~1Hz (cheap; only the terminal viewer redraws).
+            var fb2 = Entity as Sandbox.ModAPI.IMyTerminalBlock;
+            if (_infoTick++ >= 60) { _infoTick = 0; fb2?.RefreshCustomInfo(); fb2?.SetDetailedInfoDirty(); }
         }
 
         public void AttemptManualAttach()
@@ -243,6 +257,43 @@ namespace Balljoint
             IsAttached = false;
             State.TopEntityId = 0L;
             Persist();
+        }
+
+        private int _infoTick;
+
+        private void AppendCustomInfo(Sandbox.ModAPI.IMyTerminalBlock block, System.Text.StringBuilder sb)
+        {
+            sb.Append("Cone: ").Append((State.ConeRad * 180.0 / System.Math.PI).ToString("F0")).AppendLine("°");
+            sb.Append("Twist: ").Append((State.TwistRad * 180.0 / System.Math.PI).ToString("F0")).AppendLine("°");
+            sb.Append("Friction: ").Append(State.Friction.ToString("F0")).AppendLine(" N·m");
+            sb.Append("Attached: ").AppendLine(IsAttached ? "yes" : "no");
+            if (IsAttached && Top != null)
+            {
+                var swing = ComputeSwingDeg();
+                var twist = ComputeTwistDeg();
+                sb.Append("Swing: ").Append(swing.ToString("F1")).AppendLine("°");
+                sb.Append("Twist: ").Append(twist.ToString("F1")).AppendLine("°");
+            }
+        }
+
+        private double ComputeSwingDeg()
+        {
+            var baseBlock = Entity as IMyCubeBlock;
+            var topEntity = Top?.Entity as IMyCubeBlock;
+            if (baseBlock == null || topEntity == null) return 0;
+            var dot = Vector3D.Dot(baseBlock.WorldMatrix.Up, topEntity.WorldMatrix.Up);
+            dot = System.Math.Min(1.0, System.Math.Max(-1.0, dot));
+            return System.Math.Acos(dot) * 180.0 / System.Math.PI;
+        }
+
+        private double ComputeTwistDeg()
+        {
+            var baseBlock = Entity as IMyCubeBlock;
+            var topEntity = Top?.Entity as IMyCubeBlock;
+            if (baseBlock == null || topEntity == null) return 0;
+            var dot = Vector3D.Dot(baseBlock.WorldMatrix.Forward, topEntity.WorldMatrix.Forward);
+            dot = System.Math.Min(1.0, System.Math.Max(-1.0, dot));
+            return System.Math.Acos(dot) * 180.0 / System.Math.PI;
         }
     }
 }
