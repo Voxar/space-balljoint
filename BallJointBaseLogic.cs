@@ -21,6 +21,7 @@ namespace Balljoint
         public BallJointStorage.BaseState State;
         public bool IsAttached { get; private set; }
         public BallJointTopLogic Top { get; private set; }
+        private BallJointConstraint _constraint;
 
         public static BallJointBaseLogic Find(long baseEntityId)
         {
@@ -58,7 +59,8 @@ namespace Balljoint
 
         public override void Close()
         {
-            // Task 10 disposes the constraint here on server.
+            _constraint?.Dispose(Entity as IMyCubeBlock);
+            _constraint = null;
             s_byEntityId.Remove(Entity.EntityId);
             base.Close();
         }
@@ -164,14 +166,32 @@ namespace Balljoint
 
         internal void Attach(BallJointTopLogic top)
         {
+            if (IsAttached) return;
+            var baseBlock = Entity as IMyCubeBlock;
+            var topBlock = top.Entity as IMyCubeBlock;
+            if (baseBlock == null || topBlock == null) return;
+            if (baseBlock.CubeGrid?.Physics == null || topBlock.CubeGrid?.Physics == null) return;
+            if (baseBlock.CubeGrid == topBlock.CubeGrid) return; // would over-constrain same body
+
+            var c = new BallJointConstraint();
+            if (!c.Create(baseBlock, topBlock))
+            {
+                VRage.Utils.MyLog.Default.WriteLine("[Balljoint] Attach failed: Havok rejected constraint for entity " + Entity.EntityId);
+                return;
+            }
+            _constraint = c;
             Top = top;
             IsAttached = true;
-            // Task 9 + 10 plug the Havok constraint creation in here.
+            State.TopEntityId = top.Entity.EntityId;
+            Persist();
+            top.SetBaseId(Entity.EntityId);
         }
 
         internal void Detach()
         {
-            // Task 10 disposes the constraint here.
+            if (!IsAttached) { return; }
+            _constraint?.Dispose(Entity as IMyCubeBlock);
+            _constraint = null;
             Top = null;
             IsAttached = false;
             State.TopEntityId = 0L;
