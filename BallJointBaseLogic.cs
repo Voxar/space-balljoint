@@ -1,9 +1,14 @@
+using System;
 using System.Collections.Generic;
+using Sandbox.Common.ObjectBuilders;
 using Sandbox.ModAPI;
+using VRage;
 using VRage.Game;
 using VRage.Game.Components;
+using VRage.Game.ModAPI;
 using VRage.ModAPI;
 using VRage.ObjectBuilders;
+using VRageMath;
 
 namespace Balljoint
 {
@@ -36,7 +41,19 @@ namespace Balljoint
             State = BallJointStorage.LoadBase(Entity);
             s_byEntityId[Entity.EntityId] = this;
 
-            // Task 8 puts the spawn-on-build / reconnect-on-load decision here.
+            // Server is sole authority for spawn + attachment.
+            if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
+
+            if (State.TopEntityId != 0L)
+            {
+                // Reconnect path — session.UpdateAfterSimulation does the lookup
+                // (Task 16). Don't try to attach here; the top entity may not have
+                // finished spawning yet.
+                return;
+            }
+
+            // Fresh build — spawn a top subgrid above us.
+            SpawnTopGrid();
         }
 
         public override void Close()
@@ -69,6 +86,95 @@ namespace Balljoint
         public void SetFriction(float friction)
         {
             State.Friction = friction;
+            Persist();
+        }
+
+        private void SpawnTopGrid()
+        {
+            // Position: 0.5m above the socket center along the block's local Up.
+            var blockEntity = Entity as IMyCubeBlock;
+            if (blockEntity == null) return;
+            var baseWorld = blockEntity.WorldMatrix;
+            var spawnPos = baseWorld.Translation + baseWorld.Up * 0.5;
+            var spawnMatrix = MatrixD.CreateWorld(spawnPos, baseWorld.Forward, baseWorld.Up);
+
+            var topBlockOB = new MyObjectBuilder_CubeBlock
+            {
+                SubtypeName = "BallJointHeadLarge",
+                EntityId = 0L,
+                Min = new SerializableVector3I(0, 0, 0),
+                BlockOrientation = new SerializableBlockOrientation(Base6Directions.Direction.Forward, Base6Directions.Direction.Up),
+                ColorMaskHSV = new SerializableVector3(0f, -1f, 0f),
+                Owner = blockEntity.OwnerId,
+                ShareMode = MyOwnershipShareModeEnum.None
+            };
+
+            var gridOB = new MyObjectBuilder_CubeGrid
+            {
+                GridSizeEnum = MyCubeSize.Large,
+                IsStatic = false,
+                PositionAndOrientation = new MyPositionAndOrientation(spawnMatrix),
+                EntityId = 0L,
+                DisplayName = "Ball Joint Head",
+                DampenersEnabled = false,
+                Editable = true,
+                CreatePhysics = true,
+                DestructibleBlocks = true,
+                IsRespawnGrid = false
+            };
+            gridOB.CubeBlocks.Add(topBlockOB);
+
+            MyAPIGateway.Entities.CreateFromObjectBuilderParallel(gridOB, false, OnTopSpawned);
+        }
+
+        private void OnTopSpawned(IMyEntity gridEntity)
+        {
+            if (gridEntity == null || gridEntity.MarkedForClose) return;
+            var grid = gridEntity as IMyCubeGrid;
+            if (grid == null) return;
+            MyAPIGateway.Entities.AddEntity(grid, true);
+
+            // Find our block on the new grid.
+            var blocks = new List<IMySlimBlock>();
+            grid.GetBlocks(blocks, b => b.FatBlock != null && b.BlockDefinition.Id.SubtypeName == "BallJointHeadLarge");
+            if (blocks.Count == 0) return;
+            var topBlock = blocks[0].FatBlock as IMyCubeBlock;
+            if (topBlock == null) return;
+
+            // Wait one frame for the top's logic component to register itself in
+            // the static dictionary, then attach. Setting NeedsUpdate causes
+            // UpdateBeforeSimulation to fire once next tick.
+            State.TopEntityId = topBlock.EntityId;
+            Persist();
+            NeedsUpdate |= MyEntityUpdateEnum.EACH_FRAME;
+        }
+
+        public override void UpdateBeforeSimulation()
+        {
+            if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
+            if (IsAttached) { NeedsUpdate &= ~MyEntityUpdateEnum.EACH_FRAME; return; }
+            if (State.TopEntityId == 0L) { NeedsUpdate &= ~MyEntityUpdateEnum.EACH_FRAME; return; }
+
+            var top = BallJointTopLogic.Find(State.TopEntityId);
+            if (top == null) return;     // top not registered yet — try again next frame
+
+            top.SetBaseId(Entity.EntityId);
+            Attach(top);
+        }
+
+        internal void Attach(BallJointTopLogic top)
+        {
+            Top = top;
+            IsAttached = true;
+            // Task 9 + 10 plug the Havok constraint creation in here.
+        }
+
+        internal void Detach()
+        {
+            // Task 10 disposes the constraint here.
+            Top = null;
+            IsAttached = false;
+            State.TopEntityId = 0L;
             Persist();
         }
     }
