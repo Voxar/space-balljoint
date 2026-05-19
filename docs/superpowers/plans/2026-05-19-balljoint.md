@@ -2,9 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build a Space Engineers mod adding a cone-twist-limited ball joint block (socket + ball), driven by `HkRagdollConstraintData`, with terminal-configurable cone half-angle, twist limit, and friction.
+**Goal:** Build a Space Engineers mod adding a cone-twist-limited ball joint block (socket + ball), with terminal-configurable cone half-angle, twist limit, and friction.
 
-**Architecture:** Two custom blocks (`MyObjectBuilder_TerminalBlock` subtypes `BallJointLarge` + `BallJointHeadLarge`) plus a `MySessionComponentBase` and two `MyGameLogicComponent`s. The session registers terminal controls via `CustomControlGetter` and hosts the multiplayer message handler. Server creates `HkConstraint` + `HkRagdollConstraintData` between the two rigid bodies; clients request changes via `RegisterSecureMessageHandler`. Persistence via `MyModStorageComponent`.
+**Architecture:** Two custom blocks (`MyObjectBuilder_TerminalBlock` subtypes `BallJointLarge` + `BallJointHeadLarge`) plus a `MySessionComponentBase` and two `MyGameLogicComponent`s. The session registers terminal controls via `CustomControlGetter` and hosts the multiplayer message handler. Server creates `HkConstraint` + `HkBallAndSocketConstraintData` (3-DOF point joint, no built-in limits) between the two rigid bodies; cone and twist are enforced **in software** via per-tick angular impulses from a `MyGameLogicComponent`. Clients request changes via `RegisterSecureMessageHandler`. Persistence via `MyModStorageComponent`.
+
+**Constraint choice:** Task 2 (API spike) determined that `HkRagdollConstraintData` is mod-accessible as a type but has no public constructor — it can only be instantiated by the engine from ragdoll HKX files. `HkBallAndSocketConstraintData` is the only constraint type a mod can construct that allows free 3-DOF rotation, so cone/twist limits must be enforced in software. This makes Task 18 (software limiter) mandatory, not optional. See `docs/superpowers/specs/2026-05-19-balljoint-design.md` → "API uncertainty" for the full finding.
+
+**Havok access:** `HavokWrapper.dll` is NOT in the MDK2 standard reference set and the MDK2 analyzer rule `MDK01` prohibits the `Havok` namespace. Task 9 adds the reference and suppression. This is acceptable for a personal mod; it means the mod is not "safe-mode certified" but it works correctly.
 
 **Tech Stack:** C# 6, .NET Framework 4.8, Mal.Mdk2 (`ModAnalyzers` 2.1.15, `ModPackager` 2.2.2, `References` 2.2.8), Space Engineers ModAPI, Havok constraints.
 
@@ -43,7 +47,7 @@ Balljoint/
   BallJointSession.cs                           # MySessionComponentBase: controls + MP handler + reattach poll
   BallJointBaseLogic.cs                         # base block logic: state, spawn, constraint lifecycle
   BallJointTopLogic.cs                          # top block logic: registry + base-id storage
-  BallJointConstraint.cs                        # HkRagdollConstraintData wrapper
+  BallJointConstraint.cs                        # HkBallAndSocketConstraintData wrapper + software limiter
   BallJointMessages.cs                          # MP wire types + send/receive helpers
   BallJointStorage.cs                           # storage Guids + parse/format helpers
   docs/
@@ -1060,18 +1064,61 @@ git add BallJointBaseLogic.cs && git commit -m "feat: spawn top subgrid on build
 
 ---
 
-## Task 9: Constraint wrapper
+## Task 9: Constraint wrapper (HkBallAndSocketConstraintData)
 
 **Files:**
+- Modify: `Balljoint.csproj` (add HavokWrapper.dll reference + MDK01 suppression)
 - Create: `BallJointConstraint.cs`
 
-This task uses the API surface verified in Task 2. **If your spike found a different shape than the property setters below, substitute the correct calls.**
+**Why this is BallAndSocket, not Ragdoll:** Task 2 (API spike) found that `HkRagdollConstraintData` has no public constructor in the mod-accessible surface — instances can only be created internally by the engine from ragdoll HKX files. `HkBallAndSocketConstraintData` is the only mod-instantiable constraint type that allows free 3-DOF rotation. This task creates the Havok-side joint (a pure point constraint, no limits). The software cone/twist limit enforcement lives in **Task 18**, which is now mandatory.
 
-- [ ] **Step 9.1: Write `BallJointConstraint.cs`**
+- [ ] **Step 9.1: Add HavokWrapper.dll reference to the csproj**
+
+The MDK2 References package doesn't include `HavokWrapper.dll`. Add it manually. The DLL lives in the SE install's `Bin64/` directory; the spike subagent already verified it exists on this machine.
+
+Find the install path:
+```bash
+cd "C:/Users/Voxar/Work/space/Mods/Balljoint"
+ls "C:/Program Files (x86)/Steam/steamapps/common/SpaceEngineers/Bin64/HavokWrapper.dll" 2>&1
+```
+If that path is wrong, search common alternates:
+```bash
+ls "C:/Program Files/Steam/steamapps/common/SpaceEngineers/Bin64/HavokWrapper.dll" 2>&1
+ls "D:/SteamLibrary/steamapps/common/SpaceEngineers/Bin64/HavokWrapper.dll" 2>&1
+```
+Or grep for it in Mal.Mdk2.References to see if the package exposes a `$(SpaceEngineersBin64)` property:
+```bash
+grep -rn "SpaceEngineersBin64\|Bin64" ~/.nuget/packages/mal.mdk2.references/ 2>/dev/null | head
+```
+
+Add to `Balljoint.csproj` before the closing `</Project>` (use `$(SpaceEngineersBin64)` if MDK2 exposes it; otherwise hardcode the verified path):
+
+```xml
+  <ItemGroup>
+    <!-- HavokWrapper.dll is NOT in Mal.Mdk2.References. Add it explicitly so
+         we can construct HkBallAndSocketConstraintData / HkConstraint /
+         HkRigidBody from mod code. Required by BallJointConstraint.cs and
+         BallJointSoftwareLimiter logic. -->
+    <Reference Include="HavokWrapper">
+      <HintPath>$(SpaceEngineersBin64)\HavokWrapper.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+```
+
+If `$(SpaceEngineersBin64)` is not set by MDK2.References (test by building once with it — if MSBuild logs warn that the reference can't be resolved, fall back to hardcoded path), replace the HintPath with the verified absolute path, e.g. `C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers\Bin64\HavokWrapper.dll`.
+
+- [ ] **Step 9.2: Write `BallJointConstraint.cs`**
 
 Path: `BallJointConstraint.cs`
 
 ```csharp
+// MDK01 is the analyzer rule that bans the Havok namespace from mod code.
+// We deliberately use HkBallAndSocketConstraintData (it's the only
+// mod-instantiable constraint that gives us 3-DOF rotation), so we
+// suppress MDK01 for this file. See Task 2 spike findings in the spec.
+#pragma warning disable MDK01
+
 using Havok;
 using Sandbox.Engine.Physics;
 using Sandbox.ModAPI;
@@ -1080,59 +1127,46 @@ using VRageMath;
 
 namespace Balljoint
 {
-    // Creates and updates the Havok cone-twist constraint between a base
-    // block's grid and a top block's grid. Server only — never called from
-    // a client.
+    // Creates and disposes the Havok ball-and-socket constraint between a
+    // base block's grid and a top block's grid. Server only — never called
+    // from a client. This is a pure 3-DOF point joint; cone and twist
+    // limits are enforced in software in BallJointBaseLogic (Task 18),
+    // NOT here.
     internal sealed class BallJointConstraint
     {
         public HkConstraint Hk;
 
         // baseBlock's grid is body A; topBlock's grid is body B.
-        public bool Create(IMyCubeBlock baseBlock, IMyCubeBlock topBlock,
-                           float coneRad, float twistRad, float friction)
+        // The friction parameter is ignored at the Havok layer — friction
+        // is applied as an angular damping impulse in Task 18.
+        public bool Create(IMyCubeBlock baseBlock, IMyCubeBlock topBlock)
         {
-            var rbA = ((MyPhysicsBody)baseBlock.CubeGrid.Physics).RigidBody;
-            var rbB = ((MyPhysicsBody)topBlock.CubeGrid.Physics).RigidBody;
+            var bodyA = baseBlock.CubeGrid.Physics as MyPhysicsBody;
+            var bodyB = topBlock.CubeGrid.Physics as MyPhysicsBody;
+            if (bodyA == null || bodyB == null) return false;
+            var rbA = bodyA.RigidBody;
+            var rbB = bodyB.RigidBody;
             if (rbA == null || rbB == null) return false;
             if (rbA == rbB) return false; // same body — Havok rejects
 
-            // Body-space frames: pivot at the block dummy, twist axis = local Up.
+            // Pivot: the socket center. In base's local space it's 0.5m above
+            // the block origin along local Up; in top's local space it's 0.5m
+            // below the block origin along local Up (because the top sits
+            // above the base when first spawned).
             var baseLocal = baseBlock.LocalMatrix;
             var topLocal  = topBlock.LocalMatrix;
-            var pivotBase = baseLocal.Translation + baseLocal.Up * (baseBlock.CubeGrid.GridSize * 0.5f);
-            var pivotTop  = topLocal.Translation  + topLocal.Up  * (topBlock.CubeGrid.GridSize * -0.5f);
+            var pivotBaseLocal = baseLocal.Translation + baseLocal.Up * (baseBlock.CubeGrid.GridSize * 0.5f);
+            var pivotTopLocal  = topLocal.Translation  + topLocal.Up  * (topBlock.CubeGrid.GridSize * -0.5f);
 
-            // HkRagdollConstraintData uses two transforms — one per body.
-            // Twist axis is the matrix's Column-0 (X axis) by Havok convention,
-            // so we build matrices whose X axis is the block's local Up.
-            var frameA = Matrix.CreateWorld(pivotBase, baseLocal.Up, baseLocal.Forward);
-            var frameB = Matrix.CreateWorld(pivotTop,  topLocal.Up,  topLocal.Forward);
-
-            var data = new HkRagdollConstraintData();
+            var data = new HkBallAndSocketConstraintData();
             data.SetSolvingMethod(HkSolvingMethod.MethodStabilized);
-            data.MaxFrictionTorque = friction;
-            // Set limits — API surface verified in Task 2. Adjust if your
-            // verified surface differs.
-            data.ConeMin  = -coneRad;
-            data.ConeMax  =  coneRad;
-            data.PlaneMin = -coneRad;
-            data.PlaneMax =  coneRad;
-            data.TwistMin = -twistRad;
-            data.TwistMax =  twistRad;
-
-            // Place the frames in each body's local space. The wrapper has
-            // SetInBodySpace(transformA, transformB) for ragdoll; see
-            // MyPhysicsExtensions.cs:138 for the welded-transform pattern
-            // we use here.
-            var ext_pivA = (Vector3)frameA.Translation;
-            var ext_pivB = (Vector3)frameB.Translation;
-            // If SetInBodySpace's signature in the mod API takes matrices,
-            // call it with frameA / frameB. If it takes pivot vectors only
-            // (ball-and-socket style), this comment is your reminder that
-            // ragdoll needs the full frame, not just a pivot. Use whichever
-            // overload compiles; the verified surface from Task 2 dictates
-            // this.
-            data.SetInBodySpace(frameA, frameB);
+            // MyPhysicsExtensions.SetInBodySpace (decompiled at
+            // MyPhysicsExtensions.cs:138) handles welded-body transform
+            // chaining. If that extension isn't reachable from a mod, fall
+            // back to SetInBodySpaceInternal(ref pivotA, ref pivotB).
+            var pivA = (Vector3)pivotBaseLocal;
+            var pivB = (Vector3)pivotTopLocal;
+            data.SetInBodySpaceInternal(ref pivA, ref pivB);
 
             Hk = new HkConstraint(rbA, rbB, data);
             Hk.WantRuntime = true;
@@ -1150,23 +1184,6 @@ namespace Balljoint
             return true;
         }
 
-        public void UpdateLimits(float coneRad, float twistRad, float friction)
-        {
-            if (Hk == null) return;
-            var data = Hk.ConstraintData as HkRagdollConstraintData;
-            if (data == null) return;
-            data.MaxFrictionTorque = friction;
-            data.ConeMin  = -coneRad;
-            data.ConeMax  =  coneRad;
-            data.PlaneMin = -coneRad;
-            data.PlaneMax =  coneRad;
-            data.TwistMin = -twistRad;
-            data.TwistMax =  twistRad;
-            // Wake both bodies so the solver sees the new limits.
-            (Hk.RigidBodyA as HkRigidBody)?.Activate();
-            (Hk.RigidBodyB as HkRigidBody)?.Activate();
-        }
-
         public void Dispose(IMyCubeBlock baseBlock)
         {
             if (Hk == null) return;
@@ -1177,19 +1194,23 @@ namespace Balljoint
         }
     }
 }
+
+#pragma warning restore MDK01
 ```
 
-- [ ] **Step 9.2: Build**
+- [ ] **Step 9.3: Build**
 
 ```bash
 cd "C:/Users/Voxar/Work/space/Mods/Balljoint" && dotnet build -c Debug
 ```
-Expected: success. If `MyPhysicsBody` is internal in your reference set, use `Entity.Physics.RigidBody` reached via a different cast (look at how `MyMotorStator.CreateConstraint` does it in the decompiled source). If `LocalMatrix` doesn't exist on `IMyCubeBlock`, use `PositionComp.LocalMatrixRef` or compute from `Position`+`Orientation`.
+Expected: success. If the build complains about not finding `HavokWrapper`, the `<HintPath>` in step 9.1 is wrong — fix and retry. If `MyPhysicsBody` is unreachable, the `Sandbox.Engine.Physics` namespace may be sealed; alternative is to use `((dynamic)baseBlock.CubeGrid.Physics).RigidBody` or look at how `Sandbox.ModAPI.IMyEntity.Physics.RigidBody` is exposed — search the decompiled sources.
 
-- [ ] **Step 9.3: Commit**
+If `SetInBodySpaceInternal` is internal-only, the proper public path is the extension method at `Sandbox.Engine.Physics.MyPhysicsExtensions.SetInBodySpace` (decompiled). That extension may or may not be reachable from a mod assembly; if not, the `Internal` method should be callable via reflection or `unsafe` access — but try the direct call first.
+
+- [ ] **Step 9.4: Commit**
 
 ```bash
-git add BallJointConstraint.cs && git commit -m "feat: HkRagdollConstraintData wrapper"
+git add Balljoint.csproj BallJointConstraint.cs && git commit -m "feat: HkBallAndSocketConstraintData wrapper + HavokWrapper.dll reference"
 ```
 
 ---
@@ -1219,7 +1240,7 @@ internal void Attach(BallJointTopLogic top)
     if (baseBlock.CubeGrid == topBlock.CubeGrid) return; // would over-constrain same body
 
     var c = new BallJointConstraint();
-    if (!c.Create(baseBlock, topBlock, State.ConeRad, State.TwistRad, State.Friction))
+    if (!c.Create(baseBlock, topBlock))
     {
         VRage.Utils.MyLog.Default.WriteLine("[Balljoint] Attach failed: Havok rejected constraint for entity " + Entity.EntityId);
         return;
@@ -1244,29 +1265,27 @@ internal void Detach()
 }
 ```
 
-- [ ] **Step 10.3: Push slider changes to live constraint**
+- [ ] **Step 10.3: Slider setters write state and persist**
 
-Replace the three setters in `BallJointBaseLogic.cs`:
+Cone, twist, and friction don't push to the Havok constraint (it's a pure ball-and-socket — no limits). The software limiter in Task 18 reads `State.ConeRad/TwistRad/Friction` every tick, so the setters just write state and persist. The skeleton setters from Task 7 already do this — they only need a small cleanup pass:
+
 ```csharp
 public void SetCone(float coneRad)
 {
     State.ConeRad = coneRad;
     Persist();
-    _constraint?.UpdateLimits(State.ConeRad, State.TwistRad, State.Friction);
 }
 
 public void SetTwist(float twistRad)
 {
     State.TwistRad = twistRad;
     Persist();
-    _constraint?.UpdateLimits(State.ConeRad, State.TwistRad, State.Friction);
 }
 
 public void SetFriction(float friction)
 {
     State.Friction = friction;
     Persist();
-    _constraint?.UpdateLimits(State.ConeRad, State.TwistRad, State.Friction);
 }
 ```
 
@@ -1292,12 +1311,12 @@ Expected: success.
 
 - [ ] **Step 10.6: In-game smoke check**
 
-Launch + inject. Build a `Ball Joint` block in creative. The top should spawn as before, but now also be constrained: it should hang from the base, behave like a ball in a socket under gravity, and respect cone limits (default 45°). Push the top with another grid (piston / another player) and verify it stops at ~45° off vertical, doesn't penetrate further. Detach is not yet wired to a button — verify only auto-attach works at this stage.
+Launch + inject. Build a `Ball Joint` block in creative. The top should spawn as before, but now also be constrained: it should hang from the base and behave like a ball in a free socket under gravity — **at this stage cone/twist limits are NOT enforced** (the software limiter lands in Task 18). Confirm the top rotates freely around the joint center and doesn't fly off. Detach is not yet wired to a button — verify only auto-attach works at this stage.
 
 - [ ] **Step 10.7: Commit**
 
 ```bash
-git add BallJointBaseLogic.cs && git commit -m "feat: create/dispose HkRagdollConstraintData on attach/detach"
+git add BallJointBaseLogic.cs && git commit -m "feat: create/dispose HkBallAndSocketConstraintData on attach/detach"
 ```
 
 ---
@@ -1915,51 +1934,166 @@ git add -u && git commit -m "fix: smoke-test findings"
 
 ---
 
-## Task 18: Fallback path (only if Task 2 found Ragdoll unavailable)
+## Task 18: Software cone/twist limit enforcement (mandatory)
 
-**Skip this task entirely if Task 2 verified Ragdoll is mod-accessible.**
-
-If `HkRagdollConstraintData` cannot be used from a mod assembly, replace `BallJointConstraint.cs` with a `HkBallAndSocketConstraintData` + custom angular-impulse limiter. This is significant additional work — but it's the only fallback that preserves the design.
+**Why mandatory:** Task 2 confirmed `HkRagdollConstraintData` cannot be instantiated from a mod. Task 9 created a pure ball-and-socket constraint (3-DOF, no limits). This task adds the cone, twist, and friction enforcement in software — without it, the ball joint is a free pivot.
 
 **Files:**
-- Modify: `BallJointConstraint.cs`
+- Modify: `BallJointBaseLogic.cs`
 
-- [ ] **Step 18.1: Replace the constraint type**
+The math is geometry, not Havok: compute swing (angle between base.Up and top.Up) and twist (rotation around the joint axis) every tick; when out of bounds, apply corrective angular impulses to the top grid.
 
-Use `HkBallAndSocketConstraintData` (3-DOF point joint, no limits). Build the same way:
+**Note:** Task 17 (smoke test) should be deferred until Task 18 lands. Smoke checks earlier in the plan that mention "cone limit holds" can only be validated once this task is done. If you ran Task 17 already, re-run it after committing Task 18.
+
+- [ ] **Step 18.1: Add the tick subscription**
+
+In `BallJointBaseLogic.cs`, the existing `UpdateBeforeSimulation` already runs each frame while attached (for custom-info refresh in Task 15). Limit enforcement piggybacks on the same hook. Add the call at the top of `UpdateBeforeSimulation` (right after the server-only guard):
+
 ```csharp
-var data = new HkBallAndSocketConstraintData();
-data.SetInBodySpace((Vector3)pivotA, (Vector3)pivotB, baseBlock.CubeGrid.Physics as MyPhysicsBody, topBlock.CubeGrid.Physics as MyPhysicsBody);
-Hk = new HkConstraint(rbA, rbB, data);
+if (IsAttached) EnforceLimits();
 ```
 
-- [ ] **Step 18.2: Add per-tick limit enforcement on `BallJointBaseLogic`**
+- [ ] **Step 18.2: Implement `EnforceLimits`**
 
-Each tick (while attached), compute the swing angle (angle between base.Up and top.Up) and the twist angle (around the joint axis). If swing > coneRad, apply a corrective angular impulse to the top grid's rigid body pulling it back toward the cone boundary. Same for twist > twistRad. Use a spring model: impulse magnitude = `k * (angle - limit)` clamped to a reasonable max.
+Add this method to `BallJointBaseLogic.cs`. Constants are tuned to feel solid without exploding the solver — start at the values shown and adjust during Task 17 smoke tests if needed.
 
-Pseudo:
 ```csharp
-var swing = ComputeSwingRad();
-if (swing > State.ConeRad)
+// Tuning constants — see Task 17 smoke tests.
+private const double LIMIT_SPRING_K        = 5.0e6; // N·m per radian of overshoot
+private const double LIMIT_DAMPING_K       = 5.0e5; // N·m per (rad/s) of angular velocity along the constrained axis
+private const double FRICTION_VELOCITY_REF = 0.5;   // rad/s — friction reaches MaxFrictionTorque at this angular speed
+private const double MAX_IMPULSE_NM        = 5.0e7; // hard cap to prevent solver explosion
+
+private void EnforceLimits()
 {
-    var excess = swing - State.ConeRad;
-    // axis is base.Up × top.Up (cross product, gives swing axis)
-    var axis = Vector3D.Cross(baseBlock.WorldMatrix.Up, topEntity.WorldMatrix.Up);
-    axis.Normalize();
-    var torque = -axis * (1e6 * excess);
-    topBlock.CubeGrid.Physics.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
-        Vector3.Zero, topBlock.WorldMatrix.Translation, torque);
+    var baseBlock = Entity as Sandbox.ModAPI.IMyCubeBlock;
+    var topEntity = Top?.Entity as Sandbox.ModAPI.IMyCubeBlock;
+    if (baseBlock == null || topEntity == null) return;
+    var basePhys = baseBlock.CubeGrid?.Physics;
+    var topPhys  = topEntity.CubeGrid?.Physics;
+    if (basePhys == null || topPhys == null) return;
+
+    var bw = baseBlock.WorldMatrix;
+    var tw = topEntity.WorldMatrix;
+
+    // --- Cone (swing) limit ---
+    var baseUp = (Vector3D)bw.Up;
+    var topUp  = (Vector3D)tw.Up;
+    var dot    = MathHelper.Clamp(Vector3D.Dot(baseUp, topUp), -1.0, 1.0);
+    var swing  = System.Math.Acos(dot);                // [0, π]
+
+    if (swing > State.ConeRad)
+    {
+        var excess = swing - State.ConeRad;
+        // Swing axis: cross product of the two ups, pointing along the
+        // hinge of correction. If the ups are antiparallel, dot ≈ -1 and
+        // the cross is degenerate — pick any perpendicular axis as a
+        // tiebreaker (rare; ConeRad < π in practice so this branch is
+        // mostly defensive).
+        var axis = Vector3D.Cross(baseUp, topUp);
+        var axisLen = axis.Length();
+        if (axisLen < 1e-6)
+            axis = Vector3D.Cross(baseUp, bw.Forward);     // fallback
+        else
+            axis /= axisLen;
+
+        // Angular velocity of top relative to base, projected onto axis.
+        var relAngVel = (Vector3D)topPhys.AngularVelocity - (Vector3D)basePhys.AngularVelocity;
+        var angVelAlongAxis = Vector3D.Dot(relAngVel, axis);
+
+        // Spring pulls back toward boundary; damping kills outward motion.
+        var torqueMag = -LIMIT_SPRING_K * excess - LIMIT_DAMPING_K * angVelAlongAxis;
+        torqueMag = MathHelper.Clamp(torqueMag, -MAX_IMPULSE_NM, MAX_IMPULSE_NM);
+
+        // Apply to top, equal-and-opposite to base.
+        var dtTorque = axis * (torqueMag * MyEngineConstants.PHYSICS_STEP_SIZE_IN_SECONDS);
+        topPhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+            null, null, dtTorque);
+        basePhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+            null, null, -dtTorque);
+    }
+
+    // --- Twist limit ---
+    // Twist axis is base.Up (the joint's pivot axis at rest). Compute the
+    // current twist angle by projecting top.Forward into the plane
+    // perpendicular to base.Up, and measuring its angle from base.Forward.
+    var twistAxis = baseUp;
+    var topFwdProj = (Vector3D)tw.Forward - Vector3D.Dot((Vector3D)tw.Forward, twistAxis) * twistAxis;
+    var baseFwdProj = (Vector3D)bw.Forward - Vector3D.Dot((Vector3D)bw.Forward, twistAxis) * twistAxis;
+    if (topFwdProj.LengthSquared() > 1e-12 && baseFwdProj.LengthSquared() > 1e-12)
+    {
+        topFwdProj.Normalize();
+        baseFwdProj.Normalize();
+        var twistDot = MathHelper.Clamp(Vector3D.Dot(baseFwdProj, topFwdProj), -1.0, 1.0);
+        // Signed angle around twistAxis.
+        var cross = Vector3D.Cross(baseFwdProj, topFwdProj);
+        var sign = System.Math.Sign(Vector3D.Dot(cross, twistAxis));
+        var twist = sign * System.Math.Acos(twistDot);     // (-π, π]
+
+        if (System.Math.Abs(twist) > State.TwistRad)
+        {
+            var excess = System.Math.Abs(twist) - State.TwistRad;
+            var direction = -System.Math.Sign(twist);
+            var relAngVel = (Vector3D)topPhys.AngularVelocity - (Vector3D)basePhys.AngularVelocity;
+            var angVelAlongTwist = Vector3D.Dot(relAngVel, twistAxis);
+
+            var torqueMag = direction * LIMIT_SPRING_K * excess - LIMIT_DAMPING_K * angVelAlongTwist;
+            torqueMag = MathHelper.Clamp(torqueMag, -MAX_IMPULSE_NM, MAX_IMPULSE_NM);
+
+            var dtTorque = twistAxis * (torqueMag * MyEngineConstants.PHYSICS_STEP_SIZE_IN_SECONDS);
+            topPhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                null, null, dtTorque);
+            basePhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                null, null, -dtTorque);
+        }
+    }
+
+    // --- Friction (passive damping along ALL relative-rotation axes) ---
+    if (State.Friction > 1e-3)
+    {
+        var relAngVel = (Vector3D)topPhys.AngularVelocity - (Vector3D)basePhys.AngularVelocity;
+        var speed = relAngVel.Length();
+        if (speed > 1e-6)
+        {
+            // Smooth ramp: friction reaches State.Friction at FRICTION_VELOCITY_REF rad/s, saturates above.
+            var mag = State.Friction * System.Math.Min(1.0, speed / FRICTION_VELOCITY_REF);
+            var dtTorque = -(relAngVel / speed) * (mag * MyEngineConstants.PHYSICS_STEP_SIZE_IN_SECONDS);
+            topPhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                null, null, dtTorque);
+            basePhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                null, null, -dtTorque);
+        }
+    }
 }
 ```
 
-Tunable spring constant (`k = 1e6` above) — start low and increase until limits feel solid without jitter. Friction implemented as a damping impulse proportional to angular velocity.
+Required `using` statements (add if not already present in `BallJointBaseLogic.cs`):
+```csharp
+using Sandbox.Engine.Physics;          // MyPhysicsForceType, MyEngineConstants
+using VRageMath;                       // Vector3D, MathHelper, etc.
+```
+(`MyEngineConstants.PHYSICS_STEP_SIZE_IN_SECONDS` is `1f/60f`; you can hardcode that if `MyEngineConstants` isn't reachable from a mod.)
 
-- [ ] **Step 18.3: Test all scenarios from Task 17 with the fallback path.** Limits will be soft (small overshoot under high load) — document this in the spec.
-
-- [ ] **Step 18.4: Commit**
+- [ ] **Step 18.3: Build**
 
 ```bash
-git add BallJointConstraint.cs BallJointBaseLogic.cs && git commit -m "fallback: ball-and-socket + impulse limiter (Ragdoll unavailable)"
+cd "C:/Users/Voxar/Work/space/Mods/Balljoint" && dotnet build -c Debug
+```
+Expected: success. If `MyPhysicsForceType` is unreachable, look for an `IMyEntityPhysics` interface on the mod-API side — the public mod API may expose `physics.AddForce` with a slightly different signature.
+
+- [ ] **Step 18.4: In-game smoke check**
+
+Launch + inject + build a ball joint. Verify:
+- Cone limit: top swings within ±45° (default) and stops cleanly at the boundary.
+- Twist limit: prevent rotation past ±45° (default) around the joint axis.
+- Friction: at high values, manual perturbations damp out quickly.
+
+If limits feel mushy (large overshoot) or jittery (oscillation): tune `LIMIT_SPRING_K` (higher = stiffer) and `LIMIT_DAMPING_K` (higher = more critical damping). Document any tuning changes in a commit message.
+
+- [ ] **Step 18.5: Commit**
+
+```bash
+git add BallJointBaseLogic.cs && git commit -m "feat: software cone/twist limit enforcement + friction"
 ```
 
 ---
@@ -1978,18 +2112,19 @@ Final check before handoff. Each item below has either been addressed by a task 
 | R6 — Reattach-when-touched | Task 14 |
 | R7 — Persistence | Tasks 4, 16 |
 | R8 — Multiplayer-safe | Tasks 8, 11, 12, 13 |
-| R9 — Passive (friction only) | Task 9 (no motor, just MaxFrictionTorque) |
+| R9 — Passive (friction only) | Task 18 (software damping torque scaled by State.Friction) |
 | R10 — Action support on sliders | Task 12 (`EnableActions()`) |
-| Spec open Q1 — Ragdoll API surface | Task 2 |
+| Spec open Q1 — Ragdoll API surface | Task 2 (resolved: Ragdoll unusable; fallback adopted) |
 | Spec open Q2 — Dummy names | Implicit in Task 9 (block-local pivot) |
 | Spec open Q3 — Spawn callback timing | Task 8 (Step 8.2 — re-checks via `NeedsUpdate` next frame) |
 | Spec failure modes | Tasks 9, 10, 11 |
-| Spec testing plan | Task 17 |
-| Fallback path | Task 18 |
+| Cone/twist enforcement | Task 18 (mandatory — software limiter) |
+| Spec testing plan | Task 17 (defer until after Task 18) |
 
-No placeholders, no "TODO" or "TBD" in any task. All type names used in later tasks (`BallJointBaseLogic.Attach`, `.Detach`, `.SetCone/Twist/Friction`, `BallJointConstraint.Create/UpdateLimits/Dispose`, `BallJointStorage.LoadBase/SaveBase/LoadTopBaseId/SaveTopBaseId`, `BallJointMsg.Op`, etc.) match what they're defined as in earlier tasks.
+**Task ordering note (post-Task-2 revision):** Task 17 (smoke test) should run AFTER Task 18 (software limiter), since cone/twist enforcement doesn't exist until Task 18 lands. The numerical order is preserved for traceability but the recommended execution order is 1→16, then 18, then 17.
 
-Two known ambiguities flagged for inline resolution during implementation:
+No placeholders, no "TODO" or "TBD" in any task. All type names used in later tasks (`BallJointBaseLogic.Attach`, `.Detach`, `.SetCone/Twist/Friction`, `BallJointConstraint.Create/Dispose`, `BallJointStorage.LoadBase/SaveBase/LoadTopBaseId/SaveTopBaseId`, `BallJointMsg.Op`, etc.) match what they're defined as in earlier tasks.
 
-1. **`HkRagdollConstraintData` API shape** — Task 2 explicitly tries variants A/B/C and updates Task 9's code accordingly. The plan tells the engineer how to discover the right surface rather than asserting one shape.
-2. **`SerializableVector3I` / `MyObjectBuilder_CubeGrid` namespace paths** — Task 8.4 tells the engineer to grep the decompiled sources if the types aren't found.
+One known ambiguity flagged for inline resolution during implementation:
+
+1. **`SerializableVector3I` / `MyObjectBuilder_CubeGrid` namespace paths** — Task 8.4 tells the engineer to grep the decompiled sources if the types aren't found.
