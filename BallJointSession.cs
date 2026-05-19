@@ -30,9 +30,20 @@ namespace Balljoint
             BallJointNetwork.Unregister();
         }
 
+        private int _tickCounter;
+
         public override void UpdateAfterSimulation()
         {
-            // Reattach-when-touched poll lives here in Task 14.
+            if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
+            _tickCounter++;
+            if (_tickCounter < 60) return;     // 60 ticks ≈ 1 second
+            _tickCounter = 0;
+
+            foreach (var b in BallJointBaseLogic.All)
+            {
+                if (b.IsAttached) continue;
+                b.TryReattachNearby();
+            }
         }
 
         private static void RegisterControlsOnce()

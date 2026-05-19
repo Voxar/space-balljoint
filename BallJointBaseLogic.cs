@@ -166,12 +166,49 @@ namespace Balljoint
 
         public void AttemptManualAttach()
         {
-            // Reattach-when-touched logic lives in Task 14; this hook fires the
-            // same scan immediately. For now: no-op if no top entity id remembered.
             if (IsAttached) return;
-            if (State.TopEntityId == 0L) return;
-            var top = BallJointTopLogic.Find(State.TopEntityId);
-            if (top != null) Attach(top);
+            // Fast path: try the remembered top.
+            if (State.TopEntityId != 0L)
+            {
+                var top = BallJointTopLogic.Find(State.TopEntityId);
+                if (top != null) { Attach(top); if (IsAttached) return; }
+            }
+            // Fallback: scan nearby for any matching/free top.
+            TryReattachNearby();
+        }
+
+        public void TryReattachNearby()
+        {
+            if (IsAttached) return;
+            var blockEntity = Entity as IMyCubeBlock;
+            if (blockEntity == null) return;
+            var world = blockEntity.WorldMatrix;
+            var socket = world.Translation + world.Up * 0.5;
+            var aabb = new BoundingBoxD(socket - new Vector3D(0.5), socket + new Vector3D(0.5));
+
+            var candidates = MyAPIGateway.Entities.GetEntitiesInAABB(ref aabb);
+
+            BallJointTopLogic best = null;
+            foreach (var ent in candidates)
+            {
+                var grid = ent as IMyCubeGrid;
+                if (grid == null) continue;
+                var blocks = new System.Collections.Generic.List<IMySlimBlock>();
+                grid.GetBlocks(blocks, b => b.FatBlock != null && b.BlockDefinition.Id.SubtypeName == "BallJointHeadLarge");
+                foreach (var sb in blocks)
+                {
+                    var fb = sb.FatBlock as IMyCubeBlock;
+                    if (fb == null) continue;
+                    var top = fb.GameLogic?.GetAs<BallJointTopLogic>();
+                    if (top == null) continue;
+                    // Prefer the top whose remembered base id matches ours.
+                    if (top.BaseEntityId == Entity.EntityId) { best = top; break; }
+                    if (best == null) best = top;     // first free top is fallback
+                }
+                if (best != null && best.BaseEntityId == Entity.EntityId) break;
+            }
+
+            if (best != null) Attach(best);
         }
 
         internal void Attach(BallJointTopLogic top)
