@@ -157,10 +157,17 @@ namespace Balljoint
             NeedsUpdate |= MyEntityUpdateEnum.EACH_FRAME;
         }
 
+        // Tuning constants — see Task 17 smoke tests.
+        private const double LIMIT_SPRING_K        = 5.0e6; // N·m per radian of overshoot
+        private const double LIMIT_DAMPING_K       = 5.0e5; // N·m per (rad/s) of angular velocity along the constrained axis
+        private const double FRICTION_VELOCITY_REF = 0.5;   // rad/s — friction reaches MaxFrictionTorque at this angular speed
+        private const double MAX_IMPULSE_NM        = 5.0e7; // hard cap to prevent solver explosion
+
         public override void UpdateBeforeSimulation()
         {
             if (IsAttached)
             {
+                EnforceLimits();
                 // Stay subscribed for custom-info refresh and Task 18 limiter.
             }
             else
@@ -273,6 +280,106 @@ namespace Balljoint
                 var twist = ComputeTwistDeg();
                 sb.Append("Swing: ").Append(swing.ToString("F1")).AppendLine("°");
                 sb.Append("Twist: ").Append(twist.ToString("F1")).AppendLine("°");
+            }
+        }
+
+        private void EnforceLimits()
+        {
+            if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
+
+            var baseBlock = Entity as IMyCubeBlock;
+            var topEntity = Top?.Entity as IMyCubeBlock;
+            if (baseBlock == null || topEntity == null) return;
+            var basePhys = baseBlock.CubeGrid?.Physics;
+            var topPhys  = topEntity.CubeGrid?.Physics;
+            if (basePhys == null || topPhys == null) return;
+
+            var bw = baseBlock.WorldMatrix;
+            var tw = topEntity.WorldMatrix;
+            var dtStep = 1.0 / 60.0; // SE simulation step is fixed at 60 Hz
+
+            // --- Cone (swing) limit ---
+            var baseUp = (Vector3D)bw.Up;
+            var topUp  = (Vector3D)tw.Up;
+            var dot    = System.Math.Min(1.0, System.Math.Max(-1.0, Vector3D.Dot(baseUp, topUp)));
+            var swing  = System.Math.Acos(dot);                // [0, π]
+
+            if (swing > State.ConeRad)
+            {
+                var excess = swing - State.ConeRad;
+                // Swing axis: cross product of the two ups, pointing along the
+                // hinge of correction. If the ups are antiparallel, dot ≈ -1 and
+                // the cross is degenerate — pick any perpendicular axis.
+                var axis = Vector3D.Cross(baseUp, topUp);
+                var axisLen = axis.Length();
+                if (axisLen < 1e-6)
+                    axis = Vector3D.Cross(baseUp, bw.Forward);     // fallback
+                else
+                    axis /= axisLen;
+
+                var relAngVel = (Vector3D)topPhys.AngularVelocity - (Vector3D)basePhys.AngularVelocity;
+                var angVelAlongAxis = Vector3D.Dot(relAngVel, axis);
+
+                var torqueMag = -LIMIT_SPRING_K * excess - LIMIT_DAMPING_K * angVelAlongAxis;
+                if (torqueMag >  MAX_IMPULSE_NM) torqueMag =  MAX_IMPULSE_NM;
+                if (torqueMag < -MAX_IMPULSE_NM) torqueMag = -MAX_IMPULSE_NM;
+
+                var dtTorque = (Vector3)(axis * (torqueMag * dtStep));
+                topPhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                    null, null, dtTorque);
+                basePhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                    null, null, -dtTorque);
+            }
+
+            // --- Twist limit ---
+            // Twist axis is base.Up (the joint's pivot axis at rest). Compute the
+            // current twist angle by projecting top.Forward into the plane
+            // perpendicular to base.Up, and measuring its angle from base.Forward.
+            var twistAxis = baseUp;
+            var topFwdProj = (Vector3D)tw.Forward - Vector3D.Dot((Vector3D)tw.Forward, twistAxis) * twistAxis;
+            var baseFwdProj = (Vector3D)bw.Forward - Vector3D.Dot((Vector3D)bw.Forward, twistAxis) * twistAxis;
+            if (topFwdProj.LengthSquared() > 1e-12 && baseFwdProj.LengthSquared() > 1e-12)
+            {
+                topFwdProj.Normalize();
+                baseFwdProj.Normalize();
+                var twistDot = System.Math.Min(1.0, System.Math.Max(-1.0, Vector3D.Dot(baseFwdProj, topFwdProj)));
+                var cross = Vector3D.Cross(baseFwdProj, topFwdProj);
+                var sign = System.Math.Sign(Vector3D.Dot(cross, twistAxis));
+                var twist = sign * System.Math.Acos(twistDot);     // (-π, π]
+
+                if (System.Math.Abs(twist) > State.TwistRad)
+                {
+                    var excess = System.Math.Abs(twist) - State.TwistRad;
+                    var direction = -System.Math.Sign(twist);
+                    var relAngVel = (Vector3D)topPhys.AngularVelocity - (Vector3D)basePhys.AngularVelocity;
+                    var angVelAlongTwist = Vector3D.Dot(relAngVel, twistAxis);
+
+                    var torqueMag = direction * LIMIT_SPRING_K * excess - LIMIT_DAMPING_K * angVelAlongTwist;
+                    if (torqueMag >  MAX_IMPULSE_NM) torqueMag =  MAX_IMPULSE_NM;
+                    if (torqueMag < -MAX_IMPULSE_NM) torqueMag = -MAX_IMPULSE_NM;
+
+                    var dtTorque = (Vector3)(twistAxis * (torqueMag * dtStep));
+                    topPhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                        null, null, dtTorque);
+                    basePhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                        null, null, -dtTorque);
+                }
+            }
+
+            // --- Friction (passive damping along ALL relative-rotation axes) ---
+            if (State.Friction > 1e-3)
+            {
+                var relAngVel = (Vector3D)topPhys.AngularVelocity - (Vector3D)basePhys.AngularVelocity;
+                var speed = relAngVel.Length();
+                if (speed > 1e-6)
+                {
+                    var mag = State.Friction * System.Math.Min(1.0, speed / FRICTION_VELOCITY_REF);
+                    var dtTorque = (Vector3)(-(relAngVel / speed) * (mag * dtStep));
+                    topPhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                        null, null, dtTorque);
+                    basePhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                        null, null, -dtTorque);
+                }
             }
         }
 
