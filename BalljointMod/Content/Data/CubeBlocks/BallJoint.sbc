@@ -61,7 +61,7 @@
       <CubeSize>Large</CubeSize>
       <BlockTopology>TriangleMesh</BlockTopology>
       <Size x="1" y="1" z="1"/>
-      <Model>Models\Cubes\Large\HingeHead.mwm</Model>
+      <Model>Models\Cubes\Large\MotorRotor.mwm</Model>
       <Components>
         <Component Subtype="SteelPlate" Count="10"/>
         <Component Subtype="Construction" Count="6"/>
@@ -71,8 +71,19 @@
       </Components>
       <CriticalComponent Subtype="Motor" Index="0"/>
       <MountPoints>
-        <MountPoint Side="Bottom" StartX="0.0" StartY="0.0" EndX="1.0" EndY="1.0"/>
+        <!-- Using the vanilla MotorRotor model — its bolt/shaft collision
+             is already stripped, so the head doesn't interpenetrate the
+             stator socket model and we don't need any Havok filter trick.
+             Block is spawned with BlockOrientation(Forward, Up); local
+             Bottom face is the bolt (faces the stator below); local Top
+             face is the buildable mount plate. -->
+        <MountPoint Side="Top" StartX="0.0" StartY="0.0" EndX="1.0" EndY="1.0" Default="true"/>
       </MountPoints>
+      <BuildProgressModels>
+        <Model BuildPercentUpperBound="0.33" File="Models\Cubes\Large\MotorRotorConstruction_1.mwm"/>
+        <Model BuildPercentUpperBound="0.66" File="Models\Cubes\Large\MotorRotorConstruction_2.mwm"/>
+        <Model BuildPercentUpperBound="1.00" File="Models\Cubes\Large\MotorRotorConstruction_3.mwm"/>
+      </BuildProgressModels>
       <BlockPairName>BallJointHead</BlockPairName>
       <EdgeType>Light</EdgeType>
       <BuildTimeSeconds>10</BuildTimeSeconds>

@@ -68,7 +68,6 @@ namespace Balljoint
             BallJointNetwork.Unregister();
         }
 
-        private int _tickCounter;
         private bool _didReconnectPass;
 
         public override void UpdateAfterSimulation()
@@ -87,15 +86,10 @@ namespace Balljoint
                 }
             }
 
-            _tickCounter++;
-            if (_tickCounter < 60) return;     // 60 ticks ≈ 1 second
-            _tickCounter = 0;
-
-            foreach (var b in BallJointBaseLogic.All)
-            {
-                if (b.IsAttached) continue;
-                b.TryReattachNearby();
-            }
+            // No proximity reattach poll: matches vanilla rotor/hinge UX —
+            // once you Detach you Detach. Re-engaging requires either
+            // pressing the Attach button (which uses the registry lookup
+            // for the remembered TopEntityId) or building a fresh base.
         }
 
         private static void RegisterControlsOnce()
@@ -178,7 +172,7 @@ namespace Balljoint
             frictionSlider.Getter = b =>
             {
                 var lg = BallJointBaseLogic.Find(b.EntityId);
-                return lg == null ? 1000f : lg.State.Friction;
+                return lg == null ? 2000f : lg.State.Friction;
             };
             frictionSlider.Setter = (b, v) =>
             {
@@ -190,7 +184,7 @@ namespace Balljoint
             frictionSlider.Writer = (b, sb) =>
             {
                 var lg = BallJointBaseLogic.Find(b.EntityId);
-                sb.AppendFormat("{0:F0} N·m", lg == null ? 1000f : lg.State.Friction);
+                sb.AppendFormat("{0:F0} N·m", lg == null ? 2000f : lg.State.Friction);
             };
             MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(frictionSlider);
             s_controls.Add(frictionSlider);
@@ -234,6 +228,104 @@ namespace Balljoint
             };
             MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(detachBtn);
             s_controls.Add(detachBtn);
+
+            // --- Motor axes ---
+            // Three (velocity, torque) pairs in the base block's rest
+            // frame. Velocity is a target angular speed; torque caps the
+            // impulse the motor applies per tick. Zero torque = motor off
+            // for that axis (so v1 ships with motor effectively disabled
+            // until the player dials a torque budget).
+            var separator = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlSeparator, IMyTerminalBlock>(ControlIdPrefix + "MotorSep");
+            separator.Visible = visibleOnOurBase;
+            MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(separator);
+            s_controls.Add(separator);
+
+            MakeMotorSlider(ControlIdPrefix + "MotorPitchVel",
+                "Motor pitch velocity",
+                "Target angular velocity around the base's Right axis (rad/s). Tilts the head forward/backward.",
+                -BallJointMsg.MAX_MOTOR_VEL_RAD_S, BallJointMsg.MAX_MOTOR_VEL_RAD_S, "{0:F2} rad/s",
+                lg => lg.State.MotorPitchVel, BallJointMsg.Op.SetMotorPitchVel, (lg, v) => lg.SetMotorPitchVel(v),
+                visibleOnOurBase);
+
+            MakeMotorSlider(ControlIdPrefix + "MotorPitchTorque",
+                "Motor pitch torque",
+                "Maximum torque the pitch motor will apply (N·m). 0 disables the pitch motor.",
+                0f, BallJointMsg.MAX_MOTOR_TORQUE_NM, "{0:F0} N·m",
+                lg => lg.State.MotorPitchTorque, BallJointMsg.Op.SetMotorPitchTrq, (lg, v) => lg.SetMotorPitchTorque(v),
+                visibleOnOurBase);
+
+            MakeMotorSlider(ControlIdPrefix + "MotorYawVel",
+                "Motor yaw velocity",
+                "Target angular velocity around the base's Forward axis (rad/s). Tilts the head left/right.",
+                -BallJointMsg.MAX_MOTOR_VEL_RAD_S, BallJointMsg.MAX_MOTOR_VEL_RAD_S, "{0:F2} rad/s",
+                lg => lg.State.MotorYawVel, BallJointMsg.Op.SetMotorYawVel, (lg, v) => lg.SetMotorYawVel(v),
+                visibleOnOurBase);
+
+            MakeMotorSlider(ControlIdPrefix + "MotorYawTorque",
+                "Motor yaw torque",
+                "Maximum torque the yaw motor will apply (N·m). 0 disables the yaw motor.",
+                0f, BallJointMsg.MAX_MOTOR_TORQUE_NM, "{0:F0} N·m",
+                lg => lg.State.MotorYawTorque, BallJointMsg.Op.SetMotorYawTrq, (lg, v) => lg.SetMotorYawTorque(v),
+                visibleOnOurBase);
+
+            MakeMotorSlider(ControlIdPrefix + "MotorTwistVel",
+                "Motor twist velocity",
+                "Target angular velocity around the base's Up axis (rad/s). Spins the head around the joint axis.",
+                -BallJointMsg.MAX_MOTOR_VEL_RAD_S, BallJointMsg.MAX_MOTOR_VEL_RAD_S, "{0:F2} rad/s",
+                lg => lg.State.MotorTwistVel, BallJointMsg.Op.SetMotorTwistVel, (lg, v) => lg.SetMotorTwistVel(v),
+                visibleOnOurBase);
+
+            MakeMotorSlider(ControlIdPrefix + "MotorTwistTorque",
+                "Motor twist torque",
+                "Maximum torque the twist motor will apply (N·m). 0 disables the twist motor.",
+                0f, BallJointMsg.MAX_MOTOR_TORQUE_NM, "{0:F0} N·m",
+                lg => lg.State.MotorTwistTorque, BallJointMsg.Op.SetMotorTwistTrq, (lg, v) => lg.SetMotorTwistTorque(v),
+                visibleOnOurBase);
+        }
+
+        // Shared factory for the six motor sliders. Reduces boilerplate;
+        // each slider is otherwise just a different getter/setter pair.
+        // The returned slider is registered with TerminalControls + tracked
+        // in s_controls. PB scripts can address each one by its ControlId
+        // via block.SetValueFloat(id, value) / block.GetValueFloat(id).
+        private static IMyTerminalControlSlider MakeMotorSlider(
+            string id, string title, string tooltip,
+            float min, float max, string format,
+            System.Func<BallJointBaseLogic, float> getter,
+            BallJointMsg.Op op,
+            System.Action<BallJointBaseLogic, float> setter,
+            System.Func<IMyTerminalBlock, bool> visibility)
+        {
+            var s = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlSlider, IMyTerminalBlock>(id);
+            s.Title = MyStringId.GetOrCompute(title);
+            s.Tooltip = MyStringId.GetOrCompute(tooltip);
+            s.SetLimits(min, max);
+            s.Visible = visibility;
+            s.Getter = b =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                return lg == null ? 0f : getter(lg);
+            };
+            s.Setter = (b, v) =>
+            {
+                if (MyAPIGateway.Multiplayer == null || MyAPIGateway.Multiplayer.IsServer)
+                {
+                    var lg = BallJointBaseLogic.Find(b.EntityId);
+                    if (lg != null) setter(lg, v);
+                }
+                else
+                {
+                    BallJointNetwork.SendToServer(op, b.EntityId, v);
+                }
+            };
+            s.Writer = (b, sb) =>
+            {
+                var lg = BallJointBaseLogic.Find(b.EntityId);
+                sb.AppendFormat(format, lg == null ? 0f : getter(lg));
+            };
+            MyAPIGateway.TerminalControls.AddControl<IMyTerminalBlock>(s);
+            s_controls.Add(s);
+            return s;
         }
     }
 }

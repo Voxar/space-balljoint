@@ -73,8 +73,16 @@ namespace Balljoint
 
         public void Persist()
         {
-            if (MyAPIGateway.Multiplayer == null || MyAPIGateway.Multiplayer.IsServer)
+            if (MyAPIGateway.Multiplayer != null && !MyAPIGateway.Multiplayer.IsServer) return;
+            if (Entity == null) return;
+            try
+            {
                 BallJointStorage.SaveBase(Entity, State);
+            }
+            catch (System.Exception ex)
+            {
+                VRage.Utils.MyLog.Default.WriteLine("[Balljoint] Persist failed: " + ex);
+            }
         }
 
         // Setters used by Task 12 (terminal sliders) and Task 11 (MP messages).
@@ -97,20 +105,44 @@ namespace Balljoint
             Persist();
         }
 
+        // ---- Motor setters --------------------------------------------------
+        // Three pairs (target velocity rad/s, max torque N·m) covering pitch
+        // (around base.Right), yaw (around base.Forward), twist (around
+        // base.Up). EnforceLimits reads these every tick; no extra wiring
+        // needed.
+
+        public void SetMotorPitchVel   (float v) { State.MotorPitchVel    = v; Persist(); }
+        public void SetMotorYawVel     (float v) { State.MotorYawVel      = v; Persist(); }
+        public void SetMotorTwistVel   (float v) { State.MotorTwistVel    = v; Persist(); }
+        public void SetMotorPitchTorque(float t) { State.MotorPitchTorque = t; Persist(); }
+        public void SetMotorYawTorque  (float t) { State.MotorYawTorque   = t; Persist(); }
+        public void SetMotorTwistTorque(float t) { State.MotorTwistTorque = t; Persist(); }
+
         private void SpawnTopGrid()
         {
-            // Position: 0.5m above the socket center along the block's local Up.
+            // Position the head grid so the head BLOCK's connecting face
+            // (its local +Y face, which is world-Down given
             var blockEntity = Entity as IMyCubeBlock;
             if (blockEntity == null) return;
             var baseWorld = blockEntity.WorldMatrix;
-            var spawnPos = baseWorld.Translation + baseWorld.Up * 0.5;
-            var spawnMatrix = MatrixD.CreateWorld(spawnPos, baseWorld.Forward, baseWorld.Up);
+
+            // The grid origin → block-center offset depends on SE's
+            // grid-axis convention, and getting it wrong by a sign on
+            // any axis lands the head meters off in world. Instead of
+            // computing that here, spawn the grid at the base block's
+            // position with matching orientation, then in OnTopSpawned
+            // measure where the head BLOCK actually ended up and shift
+            // the grid by the delta to its desired position.
+            var spawnMatrix = MatrixD.CreateWorld(baseWorld.Translation, baseWorld.Forward, baseWorld.Up);
 
             var topBlockOB = new MyObjectBuilder_CubeBlock
             {
                 SubtypeName = "BallJointHeadLarge",
                 EntityId = 0L,
                 Min = new SerializableVector3I(0, 0, 0),
+                // Default orientation. MotorRotor model has the bolt on its
+                // local -Y (Bottom) face — facing world-Down toward the
+                // stator socket — and the mountpoint on local +Y (Top).
                 BlockOrientation = new SerializableBlockOrientation(Base6Directions.Direction.Forward, Base6Directions.Direction.Up),
                 ColorMaskHSV = new SerializableVector3(0f, -1f, 0f),
                 Owner = blockEntity.OwnerId,
@@ -149,13 +181,50 @@ namespace Balljoint
             var topBlock = blocks[0].FatBlock as IMyCubeBlock;
             if (topBlock == null) return;
 
-            // Wait one frame for the top's logic component to register itself in
-            // the static dictionary, then attach. Setting NeedsUpdate causes
-            // UpdateBeforeSimulation to fire once next tick.
+            // Reposition the head BLOCK to its desired world pose without
+            // assuming anything about how SE maps the block's orientation
+            // onto the grid's local axes. Query where SE actually put the
+            // block, build the desired block matrix from the base's
+            // orientation, compute the rigid transform that takes one to
+            // the other, and apply it to the grid:
+            //   newBlock = currentBlock · delta = desiredBlock
+            //   → delta = currentBlock⁻¹ · desiredBlock
+            //   newGrid  = currentGrid · delta
+            // This is correct for any block-to-grid coordinate convention.
+            var baseBlock = Entity as IMyCubeBlock;
+            if (baseBlock != null)
+            {
+                var baseWorld = baseBlock.WorldMatrix;
+                var gridSize = baseBlock.CubeGrid.GridSize;
+                var totalInset = BallJointConstraint.BASE_PIVOT_INSET_M + BallJointConstraint.TOP_PIVOT_INSET_M;
+                var desiredHeadCenter = baseWorld.Translation + baseWorld.Up * (gridSize - totalInset);
+
+                // Head's local Up should align with base.Up (cone math reads
+                // 0° at rest) and head's Forward with base.Forward (twist
+                // math reads 0° at rest).
+                var desiredBlockMatrix = MatrixD.CreateWorld(desiredHeadCenter, baseWorld.Forward, baseWorld.Up);
+
+                var currentBlockMatrix = topBlock.WorldMatrix;
+                MatrixD invCurrentBlock;
+                MatrixD.Invert(ref currentBlockMatrix, out invCurrentBlock);
+                var delta = invCurrentBlock * desiredBlockMatrix;
+                var newGridMatrix = grid.WorldMatrix * delta;
+                grid.PositionComp.SetWorldMatrix(ref newGridMatrix, source: null, forceUpdate: true);
+            }
+
+            // Wait one frame for the top's logic component to register itself
+            // in the static dictionary, then attach. Setting NeedsUpdate
+            // causes UpdateBeforeSimulation to fire once next tick.
             State.TopEntityId = topBlock.EntityId;
-            Persist();
+            // Don't Persist() inline — we're inside MyEntities.InitEntityData
+            // .OnEntityInitialized() and adding a MyModStorageComponent during
+            // that callback NPE's somewhere in MyEntity.Components.Add.
+            // _needsPersist is consumed on the next UpdateBeforeSimulation.
+            _needsPersist = true;
             NeedsUpdate |= MyEntityUpdateEnum.EACH_FRAME;
         }
+
+        private bool _needsPersist;
 
         // Tuning constants — see Task 17 smoke tests.
         private const double LIMIT_SPRING_K        = 5.0e6; // N·m per radian of overshoot
@@ -165,6 +234,10 @@ namespace Balljoint
 
         public override void UpdateBeforeSimulation()
         {
+            // Deferred persist from OnTopSpawned (or anywhere else that
+            // couldn't safely call Persist during a callback).
+            if (_needsPersist) { _needsPersist = false; Persist(); }
+
             if (IsAttached)
             {
                 EnforceLimits();
@@ -190,19 +263,11 @@ namespace Balljoint
 
         public void AttemptManualAttach()
         {
-            if (IsAttached) return;
-            // Fast path: try the remembered top.
-            if (State.TopEntityId != 0L)
-            {
-                var top = BallJointTopLogic.Find(State.TopEntityId);
-                if (top != null) { Attach(top); if (IsAttached) return; }
-            }
-            // Fallback: scan nearby for any matching/free top.
-            TryReattachNearby();
-        }
-
-        public void TryReattachNearby()
-        {
+            // Attach button: proximity scan, matching vanilla
+            // MyMechanicalConnectionBlockBase.FindMatchingTop. Look in a
+            // small box around the socket for any free BallJointHeadLarge
+            // block and constrain to it. No registry lookup — vanilla
+            // doesn't remember the previously-detached top either.
             if (IsAttached) return;
             var blockEntity = Entity as IMyCubeBlock;
             if (blockEntity == null) return;
@@ -211,14 +276,13 @@ namespace Balljoint
             var aabb = new BoundingBoxD(socket - new Vector3D(0.5), socket + new Vector3D(0.5));
 
             var candidates = MyAPIGateway.Entities.GetEntitiesInAABB(ref aabb);
-
-            // Per-block proximity test — grid AABB intersection alone could
-            // grab a head from a passing ship if the ship's bbox crosses our
-            // socket. Require the head block's world position to be within
-            // 0.75 m of our socket.
+            // AABB intersection alone is a loose filter — restrict to heads
+            // whose actual block position is within 0.75 m of the socket
+            // so a ship's bounding box clipping the socket doesn't drag in
+            // a head from elsewhere on that ship.
             const double MAX_HEAD_DISTANCE_SQ = 0.75 * 0.75;
 
-            BallJointTopLogic best = null;
+            BallJointTopLogic found = null;
             foreach (var ent in candidates)
             {
                 var grid = ent as IMyCubeGrid;
@@ -232,14 +296,13 @@ namespace Balljoint
                     if (Vector3D.DistanceSquared(fb.WorldMatrix.Translation, socket) > MAX_HEAD_DISTANCE_SQ) continue;
                     var top = fb.GameLogic?.GetAs<BallJointTopLogic>();
                     if (top == null) continue;
-                    // Prefer the top whose remembered base id matches ours.
-                    if (top.BaseEntityId == Entity.EntityId) { best = top; break; }
-                    if (best == null) best = top;     // first free top is fallback
+                    found = top;
+                    break;
                 }
-                if (best != null && best.BaseEntityId == Entity.EntityId) break;
+                if (found != null) break;
             }
 
-            if (best != null) Attach(best);
+            if (found != null) Attach(found);
         }
 
         internal void Attach(BallJointTopLogic top)
@@ -309,18 +372,21 @@ namespace Balljoint
             var dtStep = 1.0 / 60.0; // SE simulation step is fixed at 60 Hz
 
             // --- Cone (swing) limit ---
+            // With BlockOrientation(Forward, Up) the head's local Up axis
+            // points world-Up at rest, so it's already parallel to base.Up
+            // and the swing reads 0 in the rest pose.
             var baseUp = (Vector3D)bw.Up;
-            var topUp  = (Vector3D)tw.Up;
-            var dot    = System.Math.Min(1.0, System.Math.Max(-1.0, Vector3D.Dot(baseUp, topUp)));
-            var swing  = System.Math.Acos(dot);                // [0, π]
+            var headAxis = (Vector3D)tw.Up;
+            var dot      = System.Math.Min(1.0, System.Math.Max(-1.0, Vector3D.Dot(baseUp, headAxis)));
+            var swing    = System.Math.Acos(dot);                // [0, π]
 
             if (swing > State.ConeRad)
             {
                 var excess = swing - State.ConeRad;
-                // Swing axis: cross product of the two ups, pointing along the
-                // hinge of correction. If the ups are antiparallel, dot ≈ -1 and
-                // the cross is degenerate — pick any perpendicular axis.
-                var axis = Vector3D.Cross(baseUp, topUp);
+                // Swing axis: cross product brings headAxis back toward
+                // baseUp. If they're antiparallel (dot ≈ -1) the cross is
+                // degenerate — pick any perpendicular fallback axis.
+                var axis = Vector3D.Cross(baseUp, headAxis);
                 var axisLen = axis.Length();
                 if (axisLen < 1e-6)
                     axis = Vector3D.Cross(baseUp, bw.Forward);     // fallback
@@ -391,6 +457,40 @@ namespace Balljoint
                         null, null, -dtTorque);
                 }
             }
+
+            // --- Motors (per-axis velocity + torque cap) ---
+            // P-controller on angular velocity along each base-rest axis.
+            // Zero torque cap = motor off for that axis. The cone/twist
+            // limit-enforcement above will still kick in if a motor drives
+            // the head past its angular limit.
+            const double MOTOR_GAIN = 5.0e5;     // N·m per (rad/s) of error — saturates the torque cap at ~10 RPM error.
+            var motorRelAngVel = (Vector3D)topPhys.AngularVelocity - (Vector3D)basePhys.AngularVelocity;
+            ApplyMotor(motorRelAngVel, (Vector3D)bw.Right,   State.MotorPitchVel, State.MotorPitchTorque, MOTOR_GAIN, dtStep, topPhys, basePhys);
+            ApplyMotor(motorRelAngVel, (Vector3D)bw.Forward, State.MotorYawVel,   State.MotorYawTorque,   MOTOR_GAIN, dtStep, topPhys, basePhys);
+            ApplyMotor(motorRelAngVel, baseUp,               State.MotorTwistVel, State.MotorTwistTorque, MOTOR_GAIN, dtStep, topPhys, basePhys);
+        }
+
+        // P-controller: torque = clamp(gain * (targetVel - currentVel), ±maxTorque).
+        // Applied as equal-and-opposite angular impulses to top and base so
+        // momentum is conserved.
+        private static void ApplyMotor(
+            Vector3D relAngVel, Vector3D axis,
+            float targetVel, float maxTorque,
+            double gain, double dtStep,
+            VRage.Game.Components.MyPhysicsComponentBase topPhys,
+            VRage.Game.Components.MyPhysicsComponentBase basePhys)
+        {
+            if (maxTorque <= 1e-3f) return;
+            var currentAlongAxis = Vector3D.Dot(relAngVel, axis);
+            var error = targetVel - currentAlongAxis;
+            var torque = error * gain;
+            if (torque >  maxTorque) torque =  maxTorque;
+            if (torque < -maxTorque) torque = -maxTorque;
+            var dtTorque = (Vector3)(axis * (torque * dtStep));
+            topPhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                null, null, dtTorque);
+            basePhys.AddForce(MyPhysicsForceType.APPLY_WORLD_IMPULSE_AND_WORLD_ANGULAR_IMPULSE,
+                null, null, -dtTorque);
         }
 
         private double ComputeSwingDeg()

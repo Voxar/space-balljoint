@@ -33,6 +33,12 @@ namespace Balljoint
         {
             BaseEntityId = BallJointStorage.LoadTopBaseId(Entity);
             s_byEntityId[Entity.EntityId] = this;
+
+            // Shrink the visual model. PositionComponent.Scale is rendering-
+            // only — collision still uses the full grid-cell size, which is
+            // fine for our purposes (the constraint pivots from the cell
+            // center anyway).
+            if (Entity?.PositionComp != null) Entity.PositionComp.Scale = 0.75f;
         }
 
         public override void Close()
